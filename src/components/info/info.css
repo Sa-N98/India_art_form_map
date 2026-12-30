@@ -1,8 +1,14 @@
 /* Info panel layout & filter controls (tokens from src/global_style/style_global.css) */
 
 #flex-info_container {
+  display: flex;
+  flex-direction: column;
   gap: 0;
   padding-block: 0;
+  background-color: var(--card);
+  color: var(--card-foreground);
+  box-shadow: none;
+  border-radius: 0;
 }
 
 .info-panel-header {

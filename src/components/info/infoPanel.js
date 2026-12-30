@@ -1,6 +1,7 @@
 async function initInfoPanel({
   containerId = "flex-info_container",
-  dataUrl = "src/data/art_forms.json",
+  dbUrl = "database/india_art_forms.db",
+  sqlWasmBaseUrl = "https://cdn.jsdelivr.net/npm/sql.js@1.12.0/dist/",
 } = {}) {
   const container = document.getElementById(containerId);
   if (!container) return;
@@ -16,10 +17,62 @@ async function initInfoPanel({
   const CLOSE_ICON =
     '<svg class="icon icon-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
 
-  let allArtForms = [];
+  let db = null;
+  let totalCount = 0;
+  let stateCount = 0;
   let activeState = null;
   let selectedCategories = new Set();
   let isFilterOpen = false;
+
+  const parseArtFormType = (rawValue) => {
+    const raw = (rawValue || "").trim();
+    if (!raw) return { category: "Other", subtype: "" };
+    if (!raw.includes("-")) return { category: raw, subtype: "" };
+    const idx = raw.indexOf("-");
+    return {
+      category: raw.slice(0, idx).trim(),
+      subtype: raw.slice(idx + 1).trim(),
+    };
+  };
+
+  const queryArtFormsByState = (stateName) => {
+    if (!db || !stateName) return [];
+    const stmt = db.prepare(
+      `SELECT
+        "Id",
+        "Name",
+        "State",
+        "Art_form_type",
+        "About/Summary",
+        "Images",
+        "Videos",
+        "External wiki link"
+      FROM art_forms
+      WHERE "State" = ?
+      ORDER BY "Id"`
+    );
+    stmt.bind([stateName]);
+
+    const rows = [];
+    while (stmt.step()) {
+      const row = stmt.getAsObject();
+      const { category, subtype } = parseArtFormType(row.Art_form_type);
+      rows.push({
+        id: row.Id,
+        name: row.Name,
+        state: row.State,
+        art_form_type: row.Art_form_type,
+        category,
+        subtype,
+        summary: row["About/Summary"],
+        image: row.Images,
+        video: row.Videos,
+        wiki_link: row["External wiki link"],
+      });
+    }
+    stmt.free();
+    return rows;
+  };
 
   const escapeHtml = (value) =>
     String(value ?? "")
@@ -74,13 +127,12 @@ async function initInfoPanel({
   const normalizeKey = (label) => label.trim().toLowerCase();
 
   const renderWelcome = () => {
-    const stateCount = new Set(allArtForms.map((item) => item.state)).size;
     container.innerHTML = `
       <div class="card-header info-panel-header">
         <h2 class="card-title">India Art Form Map</h2>
         <p class="card-description">
           Hover over a state to see its name, or click to explore
-          ${allArtForms.length ? `${allArtForms.length} art forms across ${stateCount} states.` : "its art forms."}
+          ${totalCount ? `${totalCount} art forms across ${stateCount} states.` : "its art forms."}
         </p>
       </div>
     `;
@@ -214,7 +266,7 @@ async function initInfoPanel({
       return;
     }
 
-    const stateItems = allArtForms.filter((item) => item.state === activeState);
+    const stateItems = queryArtFormsByState(activeState);
 
     // Build deduplicated category list preserving clean display labels
     const categoryMap = new Map();
@@ -414,11 +466,25 @@ async function initInfoPanel({
   });
 
   try {
-    const response = await fetch(dataUrl);
-    if (!response.ok) {
-      throw new Error(`Failed to load art forms data: ${response.status}`);
+    if (typeof initSqlJs !== "function") {
+      throw new Error("sql.js failed to load");
     }
-    allArtForms = await response.json();
+    const [SQL, dbResponse] = await Promise.all([
+      initSqlJs({ locateFile: (file) => `${sqlWasmBaseUrl}${file}` }),
+      fetch(dbUrl),
+    ]);
+    if (!dbResponse.ok) {
+      throw new Error(`Failed to load SQLite database: ${dbResponse.status}`);
+    }
+    const buffer = await dbResponse.arrayBuffer();
+    db = new SQL.Database(new Uint8Array(buffer));
+
+    const stats = db.exec(
+      'SELECT COUNT(*), COUNT(DISTINCT "State") FROM art_forms'
+    );
+    if (stats.length > 0 && stats[0].values.length > 0) {
+      [totalCount, stateCount] = stats[0].values[0];
+    }
   } catch (err) {
     console.error(err);
   }
